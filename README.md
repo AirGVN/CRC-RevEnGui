@@ -4,7 +4,8 @@ Interfaccia grafica per **[CRC RevEng](https://reveng.sourceforge.io/)** di Greg
 il calcolatore CRC a precisione arbitraria che sa anche **ricavare l'algoritmo CRC** (larghezza,
 polinomio, Init, RefIn/RefOut, XorOut) partendo da alcuni messaggi di esempio con il loro CRC.
 
-La GUI è un singolo file Python (`reveng_gui.pyw`) senza dipendenze esterne. Non reimplementa
+La GUI è un file Python (`reveng_gui.pyw`, con i testi nella cartella `lang/`) senza dipendenze
+esterne. Non reimplementa
 alcun calcolo: costruisce la riga di comando, esegue `reveng` e ne interpreta l'output. Per ogni
 operazione mostra il **comando equivalente**, pronto da copiare e usare nel terminale.
 
@@ -39,6 +40,10 @@ precompilati), così la GUI funziona subito dopo il download.
 **Catalogo modelli**
 - Tutti i preset di reveng con alias, filtrabili e ordinabili.
 
+**Più lingue**
+- Interfaccia in italiano e inglese, scelta dal menu «Lingua» o in automatico dalla lingua del
+  sistema. I testi sono in file esterni (`lang/*.json`): chiunque può aggiungere una traduzione.
+
 ![Ricerca esaustiva a 32 bit in corso](docs/screenshots/cerca.png)
 
 ## Requisiti
@@ -63,6 +68,21 @@ python reveng_gui.pyw
 ```
 
 Tasti rapidi: **F5** esegue l'operazione della scheda corrente, **Esc** ferma la ricerca.
+
+Per avviarla in una lingua precisa: `python reveng_gui.pyw --lang en`.
+
+## Lingue e traduzioni
+
+Tutti i testi dell'interfaccia sono nei file della cartella [`lang/`](lang/), uno per lingua
+(`it.json`, `en.json`, …). La lingua si sceglie dal menu **Lingua** in alto a destra (la scelta
+viene ricordata); al primo avvio viene usata quella del sistema, se disponibile, altrimenti
+l'inglese.
+
+**Vuoi aggiungere una lingua?** Copia `lang/en.json` in `lang/<codice>.json` (es. `fr.json`),
+traduci i valori lasciando invariate le chiavi e i segnaposto come `{count}`, controlla il file
+con `python tools/check_translations.py <codice>` e apri una pull request. Le istruzioni
+complete, anche in inglese, sono in [`lang/README.md`](lang/README.md). Le traduzioni parziali
+vanno bene: i testi mancanti vengono mostrati in inglese.
 
 ## Come trovare un CRC sconosciuto
 
@@ -101,6 +121,8 @@ parallelo si imposta nella scheda di ricerca (predefinito: numero di core meno u
 | --- | --- |
 | `reveng_gui.pyw` | la GUI |
 | `Avvia RevEng GUI.cmd` | avvio rapido su Windows |
+| `lang/` | file di lingua dell'interfaccia e guida per i traduttori |
+| `tools/check_translations.py` | controllo dei file di lingua |
 | `docs/screenshots/` | immagini di questo README |
 | `README`, `CHANGES`, `*.c`, `*.h`, `Makefile`, `Mk.*`, `contrib/` | CRC RevEng 3.0.6, sorgenti originali |
 | `bin/` | binari precompilati di CRC RevEng 3.0.6 (Windows, Linux i386, Raspbian, RISC OS, ARM Tube OS) |

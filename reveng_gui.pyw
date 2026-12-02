@@ -27,6 +27,7 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
+import json
 import locale
 import os
 import queue
@@ -44,7 +45,7 @@ import tkinter as tk
 import tkinter.font as tkfont
 from tkinter import filedialog, messagebox, ttk
 
-APP_TITLE = "CRC RevEng GUI"
+APP_TITLE = "CRC RevEnGui"
 HERE = os.path.dirname(os.path.abspath(__file__))
 IS_WIN = sys.platform.startswith("win")
 NO_WINDOW = 0x08000000 if IS_WIN else 0  # CREATE_NO_WINDOW: niente console
@@ -94,15 +95,11 @@ ALIASES = {
     "CRC-8/TECH-3250": ["CRC-8/AES", "CRC-8/EBU"],
 }
 
-NOTATIONS = (("p", "normale (-p)"), ("P", "inversa, LSB-first (-P)"), ("k", "Koopman (-k)"))
-NOTATION_LABEL = dict(NOTATIONS)
-NOTATION_CODE = {label: code for code, label in NOTATIONS}
-
-SAME_AS_A = "come -a"
-JUSTIFY = (("", "automatico"), ("-r", "a destra (-r)"), ("-t", "a sinistra (-t)"))
-JUSTIFY_CODE = {label: code for code, label in JUSTIFY}
-ENDIAN = (("", "entrambi (prova big e little)"), ("-b", "big-endian (-b)"), ("-l", "little-endian (-l)"))
-ENDIAN_CODE = {label: code for code, label in ENDIAN}
+# Valori delle caselle a scelta -> chiave del testo nei file di lingua
+NOTATION_KEYS = {"p": "model.notation.normal", "P": "model.notation.reversed",
+                 "k": "model.notation.koopman"}
+JUSTIFY_KEYS = {"": "calc.justify.auto", "-r": "calc.justify.right", "-t": "calc.justify.left"}
+ENDIAN_KEYS = {"": "search.endian.both", "-b": "search.endian.big", "-l": "search.endian.little"}
 
 HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
 MODEL_FIELD_RE = re.compile(r'(\w+)=("[^"]*"|\S+)')
@@ -114,6 +111,157 @@ PS_SAFE_RE = re.compile(r"^[A-Za-z0-9_\-./:\\=+%]+$")
 
 class InputError(Exception):
     """Errore nei dati inseriti dall'utente (mostrato senza traceback)."""
+
+
+# --------------------------------------------------------------- traduzioni
+#
+# Tutti i testi dell'interfaccia stanno nei file lang/<codice>.json (per
+# esempio lang/it.json).  Per aggiungere una lingua basta copiare
+# lang/en.json, tradurre i valori e salvarlo con il codice della lingua:
+# vedi lang/README.md.  Le chiavi mancanti vengono prese dall'inglese.
+
+LANG_DIR = os.path.join(HERE, "lang")
+BASE_LANG = "en"                      # lingua di riferimento: contiene tutte le chiavi
+LANG_CODE_RE = re.compile(r"^[A-Za-z]{2,3}(?:[_-][A-Za-z0-9]{2,8})?$")
+LANG_MISSING = ("Language files not found in:\n{}\n\n"
+                "File di lingua non trovati in:\n{}")
+
+
+def read_lang_file(code):
+    """Legge lang/<code>.json -> dict, oppure None se manca o non è valido."""
+    if not LANG_CODE_RE.match(code or ""):
+        return None
+    try:
+        with open(os.path.join(LANG_DIR, code + ".json"), encoding="utf-8-sig") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def available_languages():
+    """-> {codice: nome della lingua} per i file presenti in lang/."""
+    langs = {}
+    try:
+        names = sorted(os.listdir(LANG_DIR))
+    except OSError:
+        return langs
+    for name in names:
+        if name.lower().endswith(".json"):
+            code = name[:-5]
+            data = read_lang_file(code)
+            if data is not None:
+                meta = data.get("_meta") if isinstance(data.get("_meta"), dict) else {}
+                langs[code] = str(meta.get("name") or code)
+    return langs
+
+
+def system_languages():
+    """Codici di lingua del sistema, dal più al meno preferito (es. 'it-IT')."""
+    codes = []
+    if IS_WIN:
+        try:
+            import ctypes
+            k32 = ctypes.windll.kernel32
+            buf = ctypes.create_unicode_buffer(85)
+            if k32.LCIDToLocaleName(k32.GetUserDefaultUILanguage(), buf, 85, 0):
+                codes.append(buf.value)
+            if k32.GetUserDefaultLocaleName(buf, 85):
+                codes.append(buf.value)
+        except Exception:
+            pass
+    for var in ("LC_ALL", "LC_MESSAGES", "LANGUAGE", "LANG"):
+        value = os.environ.get(var, "")
+        if value and value not in ("C", "POSIX"):
+            codes.append(value.split(":")[0].split(".")[0])
+    return codes
+
+
+def pick_language(preferred=None):
+    """Sceglie la lingua: richiesta esplicita, poi lingua del sistema, poi inglese."""
+    available = available_languages()
+    by_lower = {code.lower().replace("-", "_"): code for code in available}
+    for wanted in ([preferred] if preferred else []) + system_languages():
+        wanted = wanted.lower().replace("-", "_")
+        for cand in (wanted, wanted.split("_")[0]):
+            if cand in by_lower:
+                return by_lower[cand]
+    return BASE_LANG
+
+
+class Translator:
+    """Testi dell'interfaccia nella lingua scelta, con ripiego sull'inglese."""
+
+    def __init__(self):
+        self.code = None
+        self.strings = {}
+        self.base = {}
+
+    def load(self, code):
+        self.base = read_lang_file(BASE_LANG) or {}
+        data = read_lang_file(code)
+        if data is None:
+            code, data = BASE_LANG, self.base
+        self.code, self.strings = code, data
+
+    def get(self, key, **values):
+        for table in (self.strings, self.base):
+            text = table.get(key)
+            if isinstance(text, str):
+                try:
+                    return text.format(**values) if values else text
+                except (KeyError, IndexError, ValueError):
+                    continue  # segnaposto sbagliati nella traduzione: usa l'inglese
+        return key
+
+
+T = Translator()
+
+
+def tr(key, **values):
+    """Testo tradotto per la chiave data, con i segnaposto {nome} sostituiti."""
+    return T.get(key, **values)
+
+
+def labels(keys):
+    """Testi tradotti di una casella a scelta (dict valore -> chiave)."""
+    return [tr(key) for key in keys.values()]
+
+
+def code_of(keys, label, default=""):
+    """Valore corrispondente al testo scelto in una casella a scelta."""
+    for code, key in keys.items():
+        if tr(key) == label:
+            return code
+    return default
+
+
+def settings_path():
+    if IS_WIN:
+        base = os.environ.get("APPDATA")
+    else:
+        base = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+    return os.path.join(base or HERE, "CRC-RevEnGui", "settings.json")
+
+
+def load_settings():
+    try:
+        with open(settings_path(), encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_settings(settings):
+    path = settings_path()
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(settings, f, indent=2, ensure_ascii=False)
+        return True
+    except OSError:
+        return False
 
 
 # --------------------------------------------------------------- utilità
@@ -170,7 +318,7 @@ def opt_hex(text, what):
         return "", 0
     bad = next((c for c in s if c not in HEX_DIGITS), None)
     if bad is not None:
-        raise InputError("{}: '{}' non è una cifra esadecimale".format(what, bad))
+        raise InputError(tr("error.not_hex", field=what, char=bad))
     return s, int(s, 16)
 
 
@@ -359,7 +507,7 @@ class JobRunner:
             p = subprocess.Popen(job["argv"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                  stderr=subprocess.PIPE, creationflags=NO_WINDOW)
         except OSError as e:
-            self.app.post(h.on_job_done, job, None, "", "Impossibile avviare reveng: {}".format(e))
+            self.app.post(h.on_job_done, job, None, "", tr("error.start_failed", error=e))
             return
         with self._lock:
             self._procs.add(p)
@@ -390,12 +538,7 @@ class JobRunner:
 class MessageInput(ttk.LabelFrame):
     """Elenco di messaggi: esadecimale, testo o file binari."""
 
-    HINTS = {
-        "hex": "Un messaggio per riga, in esadecimale. Spazi, ':', ',', '-', '|' e prefissi 0x "
-               "vengono ignorati; '#' inizia un commento.",
-        "text": "Un messaggio per riga, letto come byte (UTF-8). Le righe vuote sono ignorate.",
-        "file": "Ogni file è un messaggio: viene letto il contenuto binario (-f).",
-    }
+    HINTS = {"hex": "input.hint.hex", "text": "input.hint.text", "file": "input.hint.file"}
 
     def __init__(self, master, app, title, extra_hint=""):
         super().__init__(master, text=title, padding=6)
@@ -405,11 +548,12 @@ class MessageInput(ttk.LabelFrame):
 
         top = ttk.Frame(self)
         top.pack(fill="x")
-        ttk.Label(top, text="Formato:").pack(side="left")
-        for value, label in (("hex", "Esadecimale"), ("text", "Testo"), ("file", "File binari")):
+        ttk.Label(top, text=tr("input.format")).pack(side="left")
+        for value, label in (("hex", tr("input.hex")), ("text", tr("input.text")),
+                             ("file", tr("input.file"))):
             ttk.Radiobutton(top, text=label, value=value, variable=self.mode,
                             command=self._mode_changed).pack(side="left", padx=(8, 0))
-        ttk.Button(top, text="Svuota", command=self.clear).pack(side="right")
+        ttk.Button(top, text=tr("common.clear"), command=self.clear).pack(side="right")
 
         self.hint = ttk.Label(self, style="Hint.TLabel", justify="left")
         self.hint.pack(fill="x", pady=(4, 4))
@@ -441,8 +585,8 @@ class MessageInput(ttk.LabelFrame):
         fs.grid(row=0, column=1, sticky="ns")
         fb = ttk.Frame(self.file_frame)
         fb.grid(row=0, column=2, sticky="n", padx=(6, 0))
-        ttk.Button(fb, text="Aggiungi…", command=self.add_files).pack(fill="x")
-        ttk.Button(fb, text="Rimuovi", command=self.remove_files).pack(fill="x", pady=(4, 0))
+        ttk.Button(fb, text=tr("input.add_files"), command=self.add_files).pack(fill="x")
+        ttk.Button(fb, text=tr("input.remove"), command=self.remove_files).pack(fill="x", pady=(4, 0))
         self.file_frame.rowconfigure(0, weight=1)
         self.file_frame.columnconfigure(0, weight=1)
 
@@ -450,7 +594,7 @@ class MessageInput(ttk.LabelFrame):
 
     def _mode_changed(self):
         mode = self.mode.get()
-        hint = self.HINTS[mode]
+        hint = tr(self.HINTS[mode])
         if self.extra_hint:
             hint = self.extra_hint + "\n" + hint
         self.hint.configure(text=hint)
@@ -481,7 +625,7 @@ class MessageInput(ttk.LabelFrame):
             self.text.delete("1.0", "end")
 
     def add_files(self):
-        paths = filedialog.askopenfilenames(parent=self, title="Scegli i file dei messaggi")
+        paths = filedialog.askopenfilenames(parent=self, title=tr("input.choose_files"))
         for path in paths:
             self.files.insert("end", os.path.normpath(path))
         self.app.schedule_preview()
@@ -499,7 +643,7 @@ class MessageInput(ttk.LabelFrame):
             if for_run:
                 for path in files:
                     if not os.path.isfile(path):
-                        raise InputError("File non trovato:\n" + path)
+                        raise InputError(tr("error.file_not_found", path=path))
             return (["-f"] if files else []), files, [os.path.basename(f) for f in files]
 
         lines = self.text.get("1.0", "end-1c").splitlines()
@@ -511,8 +655,7 @@ class MessageInput(ttk.LabelFrame):
                     continue
                 bad = next((c for c in h if c not in HEX_DIGITS), None)
                 if bad is not None:
-                    raise InputError("Riga {}: '{}' non è una cifra esadecimale.\n"
-                                     "Per inserire testo scegli il formato «Testo».".format(n, bad))
+                    raise InputError(tr("error.line_not_hex", line=n, char=bad))
                 args.append(h)
                 labels.append(raw.split("#", 1)[0].strip())
             return [], args, labels
@@ -594,7 +737,7 @@ class ModelFrame(ttk.LabelFrame):
     """Scelta del preset o dei parametri del modello CRC."""
 
     def __init__(self, master, app):
-        super().__init__(master, text="Modello CRC", padding=8)
+        super().__init__(master, text=tr("model.title"), padding=8)
         self.app = app
         self._notation = "p"
         self._info_job = None
@@ -603,7 +746,7 @@ class ModelFrame(ttk.LabelFrame):
         self.preset_var = tk.StringVar()
         self.width_var = tk.StringVar(value="16")
         self.poly_var = tk.StringVar()
-        self.notation_var = tk.StringVar(value=NOTATION_LABEL["p"])
+        self.notation_var = tk.StringVar(value=tr(NOTATION_KEYS["p"]))
         self.init_var = tk.StringVar()
         self.xorout_var = tk.StringVar()
         self.refin_var = tk.BooleanVar(value=False)
@@ -614,7 +757,7 @@ class ModelFrame(ttk.LabelFrame):
         self.columnconfigure(1, weight=1)
         pad = {"pady": 2}
         r = 0
-        ttk.Label(self, text="Preset:").grid(row=r, column=0, sticky="w", **pad)
+        ttk.Label(self, text=tr("model.preset")).grid(row=r, column=0, sticky="w", **pad)
         # si può scrivere per filtrare per nome o alias (es. «modbus», «pkzip»)
         self.preset_cb = ttk.Combobox(self, textvariable=self.preset_var, height=24, width=30)
         self.preset_cb.grid(row=r, column=1, columnspan=2, sticky="ew", **pad)
@@ -622,41 +765,41 @@ class ModelFrame(ttk.LabelFrame):
         self.preset_cb.bind("<Return>", self._preset_selected)
         self.preset_cb.bind("<KeyRelease>", self._preset_filter)
         r += 1
-        ttk.Label(self, text="Larghezza:").grid(row=r, column=0, sticky="w", **pad)
+        ttk.Label(self, text=tr("model.width")).grid(row=r, column=0, sticky="w", **pad)
         self.width_sb = ttk.Spinbox(self, from_=1, to=1024, textvariable=self.width_var, width=8)
         self.width_sb.grid(row=r, column=1, sticky="w", **pad)
-        self.width_note = ttk.Label(self, text="bit", style="Hint.TLabel")
+        self.width_note = ttk.Label(self, text=tr("model.bits"), style="Hint.TLabel")
         self.width_note.grid(row=r, column=2, sticky="w", padx=(6, 0))
         r += 1
-        ttk.Label(self, text="Polinomio:").grid(row=r, column=0, sticky="w", **pad)
+        ttk.Label(self, text=tr("model.poly")).grid(row=r, column=0, sticky="w", **pad)
         ttk.Entry(self, textvariable=self.poly_var, font=app.mono, width=18).grid(
             row=r, column=1, sticky="ew", **pad)
         self.notation_cb = ttk.Combobox(self, textvariable=self.notation_var, state="readonly",
-                                        values=[lab for _, lab in NOTATIONS], width=20)
+                                        values=labels(NOTATION_KEYS), width=20)
         self.notation_cb.grid(row=r, column=2, sticky="ew", padx=(6, 0), **pad)
         self.notation_cb.bind("<<ComboboxSelected>>", self._notation_changed)
         r += 1
-        ttk.Label(self, text="Init:").grid(row=r, column=0, sticky="w", **pad)
+        ttk.Label(self, text=tr("model.init")).grid(row=r, column=0, sticky="w", **pad)
         ttk.Entry(self, textvariable=self.init_var, font=app.mono, width=18).grid(
             row=r, column=1, sticky="ew", **pad)
-        ttk.Label(self, text="valore iniziale (-i)", style="Hint.TLabel").grid(
+        ttk.Label(self, text=tr("model.init_hint"), style="Hint.TLabel").grid(
             row=r, column=2, sticky="w", padx=(6, 0))
         r += 1
-        ttk.Label(self, text="XorOut:").grid(row=r, column=0, sticky="w", **pad)
+        ttk.Label(self, text=tr("model.xorout")).grid(row=r, column=0, sticky="w", **pad)
         ttk.Entry(self, textvariable=self.xorout_var, font=app.mono, width=18).grid(
             row=r, column=1, sticky="ew", **pad)
-        ttk.Label(self, text="XOR finale (-x)", style="Hint.TLabel").grid(
+        ttk.Label(self, text=tr("model.xorout_hint"), style="Hint.TLabel").grid(
             row=r, column=2, sticky="w", padx=(6, 0))
         r += 1
         checks = ttk.Frame(self)
         checks.grid(row=r, column=0, columnspan=3, sticky="w", pady=(4, 0))
-        ttk.Checkbutton(checks, text="RefIn (input riflesso)", variable=self.refin_var).grid(
+        ttk.Checkbutton(checks, text=tr("model.refin"), variable=self.refin_var).grid(
             row=0, column=0, sticky="w")
-        ttk.Checkbutton(checks, text="RefOut (output riflesso)", variable=self.refout_var).grid(
+        ttk.Checkbutton(checks, text=tr("model.refout"), variable=self.refout_var).grid(
             row=0, column=1, sticky="w", padx=(12, 0))
-        ttk.Checkbutton(checks, text="Non-augmenting (-M)", variable=self.nonaug_var).grid(
+        ttk.Checkbutton(checks, text=tr("model.nonaug"), variable=self.nonaug_var).grid(
             row=1, column=0, sticky="w")
-        ttk.Checkbutton(checks, text="Inverti algoritmo (-V)", variable=self.reverse_var).grid(
+        ttk.Checkbutton(checks, text=tr("model.reverse"), variable=self.reverse_var).grid(
             row=1, column=1, sticky="w", padx=(12, 0))
         r += 1
         self.equiv_lbl = ttk.Label(self, style="Hint.TLabel", justify="left")
@@ -694,13 +837,13 @@ class ModelFrame(ttk.LabelFrame):
         name = self.preset_var.get().split("  (=")[0].strip()
         p = self.app.name_lookup.get(name.lower())
         if p is None:
-            self.app.set_status("Preset «{}» non trovato.".format(name))
+            self.app.set_status(tr("model.preset_not_found", name=name))
             return
         self.preset_cb["values"] = [q["name"] for q in self.app.presets]
         self.load_model(p)
 
     def _notation_changed(self, _event=None):
-        new = NOTATION_CODE[self.notation_var.get()]
+        new = code_of(NOTATION_KEYS, self.notation_var.get(), "p")
         old = self._notation
         if new == old:
             return
@@ -711,10 +854,8 @@ class ModelFrame(ttk.LabelFrame):
         if pv:
             text = normal_to(new, pv[0], pv[1])
             if text is None:
-                messagebox.showwarning(APP_TITLE, "La notazione inversa (-P) ricava la larghezza dal "
-                                       "numero di cifre esadecimali, quindi funziona solo con "
-                                       "larghezze multiple di 4 bit.", parent=self)
-                self.notation_var.set(NOTATION_LABEL[old])
+                messagebox.showwarning(APP_TITLE, tr("model.reversed_needs_4"), parent=self)
+                self.notation_var.set(tr(NOTATION_KEYS[old]))
                 return
             self._notation = new
             self.poly_var.set(text)
@@ -727,17 +868,17 @@ class ModelFrame(ttk.LabelFrame):
     def _update_width_state(self):
         if self._notation == "p":
             self.width_sb.state(["!disabled"])
-            self.width_note.configure(text="bit")
+            self.width_note.configure(text=tr("model.bits"))
         else:
             self.width_sb.state(["disabled"])
-            self.width_note.configure(text="bit (ricavata dal polinomio)")
+            self.width_note.configure(text=tr("model.bits_from_poly"))
 
     # -- dati
     def load_model(self, d):
         """Carica un modello (dict di parse_model) nei campi."""
         w = d["_w"]
         self._notation = "p"
-        self.notation_var.set(NOTATION_LABEL["p"])
+        self.notation_var.set(tr(NOTATION_KEYS["p"]))
         self.width_var.set(str(w))
         self.poly_var.set(fmt_hex(d["_poly"], w))
         self.init_var.set(fmt_hex(d["_init"], w))
@@ -756,17 +897,17 @@ class ModelFrame(ttk.LabelFrame):
         if nt == "p":
             ws = self.width_var.get().strip()
             if not ws.isdigit() or int(ws) < 1:
-                raise InputError("Larghezza del CRC non valida")
+                raise InputError(tr("model.err.width"))
             width = int(ws)
         if not clean_hex(self.poly_var.get()):
-            raise InputError("Scegli un preset oppure inserisci almeno larghezza e polinomio")
+            raise InputError(tr("model.err.need_poly"))
         pv = poly_to_normal(self.poly_var.get(), nt, width)
         if pv is None:
-            raise InputError("Polinomio non valido (servono cifre esadecimali)")
+            raise InputError(tr("model.err.bad_poly"))
         w, poly = pv
         mask = (1 << w) - 1
-        _, init = opt_hex(self.init_var.get(), "Init")
-        _, xorout = opt_hex(self.xorout_var.get(), "XorOut")
+        _, init = opt_hex(self.init_var.get(), tr("field.init"))
+        _, xorout = opt_hex(self.xorout_var.get(), tr("field.xorout"))
         return {"width": w, "poly": poly, "init": init & mask, "xorout": xorout & mask,
                 "refin": self.refin_var.get(), "refout": self.refout_var.get()}
 
@@ -782,8 +923,8 @@ class ModelFrame(ttk.LabelFrame):
                 args = ["-w", str(norm["width"]), "-p", poly_text]
             else:
                 args = ["-" + self._notation, poly_text]
-            init_text, _ = opt_hex(self.init_var.get(), "Init")
-            xor_text, _ = opt_hex(self.xorout_var.get(), "XorOut")
+            init_text, _ = opt_hex(self.init_var.get(), tr("field.init"))
+            xor_text, _ = opt_hex(self.xorout_var.get(), tr("field.xorout"))
             if init_text:
                 args += ["-i", init_text]
             if xor_text:
@@ -815,8 +956,9 @@ class ModelFrame(ttk.LabelFrame):
         if self._notation != "p" and self.width_var.get() != str(w):
             self.width_var.set(str(w))
         rp = normal_to("P", w, poly)
-        self.equiv_lbl.configure(text="Polinomio:  normale 0x{}  ·  inversa {}  ·  Koopman 0x{}".format(
-            fmt_hex(poly, w), "0x" + rp if rp else "n/d", normal_to("k", w, poly)))
+        self.equiv_lbl.configure(text=tr("model.equivalents", normal="0x" + fmt_hex(poly, w),
+                                         reversed="0x" + rp if rp else tr("model.na"),
+                                         koopman="0x" + normal_to("k", w, poly)))
 
         try:
             focused = self.focus_get() is self.preset_cb
@@ -828,15 +970,14 @@ class ModelFrame(ttk.LabelFrame):
                 self.preset_var.set(want)
 
         if match:
-            head = "✔ Preset " + match["name"]
+            head = tr("model.matched", name=match["name"])
             if match["aliases"]:
-                head += "  (alias: " + ", ".join(match["aliases"]) + ")"
+                head += "  " + tr("model.aliases", aliases=", ".join(match["aliases"]))
             style = "Ok.TLabel"
         else:
-            head, style = "Modello personalizzato", "TLabel"
+            head, style = tr("model.custom"), "TLabel"
         if self.nonaug_var.get():
-            self.info_lbl.configure(text=head + "\nCon -M il modello non segue Williams: "
-                                    "check e residue non sono disponibili.", style=style)
+            self.info_lbl.configure(text=head + "\n" + tr("model.nonaug_info"), style=style)
             return
         exe = self.app.exe()
         if not os.path.isfile(exe):
@@ -852,13 +993,13 @@ class ModelFrame(ttk.LabelFrame):
             return
         d = parse_model(out.splitlines()[0]) if out.strip() else None
         if d is None:
-            msg = "\n".join(clean_err(l) for l in err.strip().splitlines()) or "parametri non validi"
+            msg = "\n".join(clean_err(l) for l in err.strip().splitlines()) or tr("model.invalid_params")
             self.info_lbl.configure(text=head + "\n" + msg, style="Warn.TLabel")
             return
         text = head
         if self.reverse_var.get():
-            text += "\nModello invertito: poly={} init={} refin={} refout={} xorout={}".format(
-                d["poly"], d["init"], d["refin"], d["refout"], d["xorout"])
+            text += "\n" + tr("model.reversed_info", poly=d["poly"], init=d["init"], refin=d["refin"],
+                               refout=d["refout"], xorout=d["xorout"])
         text += "\ncheck = {}    residue = {}".format(d["check"], d["residue"])
         self.info_lbl.configure(text=text, style=style)
 
@@ -883,64 +1024,62 @@ class CalcTab(ttk.Frame):
         self.model = ModelFrame(left, app)
         self.model.pack(fill="x")
 
-        op = ttk.LabelFrame(left, text="Operazione", padding=8)
+        op = ttk.LabelFrame(left, text=tr("calc.operation"), padding=8)
         op.pack(fill="x", pady=(8, 0))
         self.op_var = tk.StringVar(value="c")
         ops = ttk.Frame(op)
         ops.pack(fill="x")
-        for col, (code, label) in enumerate((("c", "CRC (-c)"), ("v", "CRC inverso (-v)"),
-                                             ("e", "Riformatta input (-e)"))):
+        for col, (code, label) in enumerate((("c", tr("calc.op.crc")), ("v", tr("calc.op.reverse")),
+                                             ("e", tr("calc.op.echo")))):
             ttk.Radiobutton(ops, text=label, value=code, variable=self.op_var).grid(
                 row=0, column=col, sticky="w", padx=(0, 10))
-        self.run_btn = ttk.Button(op, text="▶  Calcola    (F5)", style="Run.TButton", command=self.run)
+        self.run_btn = ttk.Button(op, text=tr("calc.run"), style="Run.TButton", command=self.run)
         self.run_btn.pack(fill="x", pady=(8, 0), ipady=3)
 
-        io = ttk.LabelFrame(left, text="Opzioni input/output", padding=8)
+        io = ttk.LabelFrame(left, text=tr("calc.io"), padding=8)
         io.pack(fill="x", pady=(8, 0))
         self.a_var = tk.StringVar(value="8")
-        self.A_var = tk.StringVar(value=SAME_AS_A)
-        self.just_var = tk.StringVar(value=JUSTIFY[0][1])
+        self.A_var = tk.StringVar(value=tr("calc.same_as_a"))
+        self.just_var = tk.StringVar(value=tr(JUSTIFY_KEYS[""]))
         self.upper_var = tk.BooleanVar(value=False)
         self.space_var = tk.BooleanVar(value=False)
         self.lowfirst_var = tk.BooleanVar(value=False)
-        ttk.Label(io, text="Bit per carattere (-a):").grid(row=0, column=0, sticky="w", pady=2)
+        ttk.Label(io, text=tr("io.bits_in")).grid(row=0, column=0, sticky="w", pady=2)
         ttk.Spinbox(io, from_=1, to=32, textvariable=self.a_var, width=6).grid(
             row=0, column=1, sticky="w", pady=2)
-        ttk.Label(io, text="Bit in output (-A):").grid(row=1, column=0, sticky="w", pady=2)
+        ttk.Label(io, text=tr("calc.bits_out")).grid(row=1, column=0, sticky="w", pady=2)
         ttk.Combobox(io, textvariable=self.A_var, state="readonly", width=10,
-                     values=[SAME_AS_A] + [str(i) for i in range(1, 33)]).grid(
+                     values=[tr("calc.same_as_a")] + [str(i) for i in range(1, 33)]).grid(
             row=1, column=1, sticky="w", pady=2)
-        ttk.Label(io, text="Allineamento output:").grid(row=2, column=0, sticky="w", pady=2)
+        ttk.Label(io, text=tr("calc.justify")).grid(row=2, column=0, sticky="w", pady=2)
         ttk.Combobox(io, textvariable=self.just_var, state="readonly", width=16,
-                     values=[lab for _, lab in JUSTIFY]).grid(row=2, column=1, sticky="w", pady=2)
-        ttk.Checkbutton(io, text="Maiuscolo (-X)", variable=self.upper_var).grid(
+                     values=labels(JUSTIFY_KEYS)).grid(row=2, column=1, sticky="w", pady=2)
+        ttk.Checkbutton(io, text=tr("calc.upper"), variable=self.upper_var).grid(
             row=3, column=0, sticky="w")
-        ttk.Checkbutton(io, text="Spazi tra i caratteri (-S)", variable=self.space_var).grid(
+        ttk.Checkbutton(io, text=tr("calc.spaces"), variable=self.space_var).grid(
             row=3, column=1, sticky="w")
-        ttk.Checkbutton(io, text="Byte basso per primo nei file (-y)", variable=self.lowfirst_var).grid(
+        ttk.Checkbutton(io, text=tr("calc.lowfirst"), variable=self.lowfirst_var).grid(
             row=4, column=0, columnspan=2, sticky="w")
 
         right = ttk.PanedWindow(self, orient="vertical")
         right.grid(row=0, column=1, sticky="nsew")
-        self.input = MessageInput(right, app, "Messaggi")
+        self.input = MessageInput(right, app, tr("calc.messages"))
         right.add(self.input, weight=1)
 
-        res = ttk.LabelFrame(right, text="Risultati", padding=6)
+        res = ttk.LabelFrame(right, text=tr("calc.results"), padding=6)
         right.add(res, weight=1)
-        frame, self.tree = make_tree(res, [("n", "#", 40, "e"), ("msg", "Messaggio", 320, "w"),
-                                           ("crc", "CRC", 170, "w"), ("num", "Valore numerico", 170, "w")])
+        frame, self.tree = make_tree(res, [("n", "#", 40, "e"), ("msg", tr("calc.col.message"), 320, "w"),
+                                           ("crc", tr("calc.col.crc"), 170, "w"),
+                                           ("num", tr("calc.col.numeric"), 170, "w")])
         frame.pack(fill="both", expand=True)
         self.tree.bind("<Double-1>", self._copy_row)
         ttk.Label(res, style="Hint.TLabel", justify="left", wraplength=int(640 * app.scale),
-                  text="CRC = i byte nell'ordine in cui compaiono nel messaggio (come li stampa reveng). "
-                       "Valore numerico = lo stesso CRC come intero (es. il risultato di zlib.crc32): "
-                       "nei modelli con RefOut i byte risultano invertiti. Doppio clic per copiare."
-                  ).pack(fill="x", pady=(4, 0))
+                  text=tr("calc.results_hint")).pack(fill="x", pady=(4, 0))
         btns = ttk.Frame(res)
         btns.pack(fill="x", pady=(4, 0))
-        ttk.Button(btns, text="Copia CRC", command=self.copy_crcs).pack(side="left")
-        ttk.Button(btns, text="Copia tabella", command=self.copy_table).pack(side="left", padx=(6, 0))
-        ttk.Button(btns, text="Svuota", command=self.clear_results).pack(side="left", padx=(6, 0))
+        ttk.Button(btns, text=tr("calc.copy_crcs"), command=self.copy_crcs).pack(side="left")
+        ttk.Button(btns, text=tr("calc.copy_table"), command=self.copy_table).pack(side="left", padx=(6, 0))
+        ttk.Button(btns, text=tr("common.clear"), command=self.clear_results).pack(side="left", padx=(6, 0))
 
         app.watch(self.a_var, self.A_var, self.just_var, self.upper_var, self.space_var,
                   self.lowfirst_var, self.op_var)
@@ -949,13 +1088,13 @@ class CalcTab(ttk.Frame):
     def io_args(self):
         a = self.a_var.get().strip()
         if not a.isdigit() or not 1 <= int(a) <= 32:
-            raise InputError("Bit per carattere (-a) deve essere un numero tra 1 e 32")
+            raise InputError(tr("error.bits_range"))
         args = []
         if a != "8":
             args += ["-a", a]
-        if self.A_var.get() != SAME_AS_A:
+        if self.A_var.get() != tr("calc.same_as_a"):
             args += ["-A", self.A_var.get()]
-        just = JUSTIFY_CODE.get(self.just_var.get(), "")
+        just = code_of(JUSTIFY_KEYS, self.just_var.get())
         if just:
             args.append(just)
         if self.upper_var.get():
@@ -972,13 +1111,13 @@ class CalcTab(ttk.Frame):
         io = self.io_args()
         flags, args, labels = self.input.collect(for_run)
         if for_run and not args:
-            raise InputError("Inserisci almeno un messaggio.")
+            raise InputError(tr("calc.err.no_messages"))
         mode = self.op_var.get()
         argv = [self.app.exe()] + margs + io + flags + ["-" + mode] + positional(args)
         ctx = {"labels": labels, "norm": norm, "mode": mode,
                "reverse": self.model.reverse_var.get(),
-               "obits": int(self.A_var.get() if self.A_var.get() != SAME_AS_A else self.a_var.get()),
-               "just": JUSTIFY_CODE.get(self.just_var.get(), "")}
+               "obits": int(self.A_var.get() if self.A_var.get() != tr("calc.same_as_a") else self.a_var.get()),
+               "just": code_of(JUSTIFY_KEYS, self.just_var.get())}
         return argv, ctx
 
     def preview(self):
@@ -996,11 +1135,12 @@ class CalcTab(ttk.Frame):
             return
         self.clear_results()
         self._error = None
-        title = {"c": "CRC", "v": "CRC inverso", "e": "Input riformattato"}[self._ctx["mode"]]
+        title = {"c": tr("calc.col.crc"), "v": tr("calc.col.crc_reversed"),
+                 "e": tr("calc.col.echo")}[self._ctx["mode"]]
         self.tree.heading("crc", text=title)
         self.run_btn.state(["disabled"])
         self.app.log("$ " + fmt_cmd(argv), "cmd")
-        self.app.set_status("Calcolo in corso…")
+        self.app.set_status(tr("calc.running"))
         self.runner.start([{"argv": argv}], self)
 
     def _numeric(self, out):
@@ -1023,7 +1163,7 @@ class CalcTab(ttk.Frame):
         for line in err_lines:
             self.app.log(line, "warn" if "warning" in line else "err")
         if rc != 0:
-            self._error = err_lines[-1] if err_lines else "reveng è terminato con codice {}".format(rc)
+            self._error = err_lines[-1] if err_lines else tr("error.exit_code", code=rc)
             return
         labels = self._ctx["labels"]
         for line in out.splitlines():
@@ -1036,10 +1176,10 @@ class CalcTab(ttk.Frame):
     def on_batch_done(self, stopped):
         self.run_btn.state(["!disabled"])
         if self._error:
-            self.app.set_status("Errore: " + self._error)
+            self.app.set_status(tr("error.status", message=self._error))
             messagebox.showerror(APP_TITLE, self._error, parent=self)
         else:
-            self.app.set_status("{} risultati.".format(len(self._outputs)))
+            self.app.set_status(tr("calc.results_count", count=len(self._outputs)))
 
     # -- risultati
     def clear_results(self):
@@ -1050,18 +1190,19 @@ class CalcTab(ttk.Frame):
         sel = self.tree.selection()
         if sel:
             value = self.tree.set(sel[0], "crc")
-            self.app.copy(value, "CRC copiato: " + value)
+            self.app.copy(value, tr("calc.copied_one", value=value))
 
     def copy_crcs(self):
         if self._outputs:
-            self.app.copy("\n".join(self._outputs), "CRC copiati negli appunti.")
+            self.app.copy("\n".join(self._outputs), tr("calc.copied_all"))
 
     def copy_table(self):
-        rows = ["\t".join(["#", "Messaggio", self.tree.heading("crc")["text"], "Valore numerico"])]
+        rows = ["\t".join(["#", tr("calc.col.message"), self.tree.heading("crc")["text"],
+                           tr("calc.col.numeric")])]
         for iid in self.tree.get_children():
             rows.append("\t".join(str(v) for v in self.tree.item(iid)["values"]))
         if len(rows) > 1:
-            self.app.copy("\n".join(rows), "Tabella copiata (separata da tabulazioni).")
+            self.app.copy("\n".join(rows), tr("calc.copied_table"))
 
 
 # --------------------------------------------------------------- scheda Cerca
@@ -1091,41 +1232,41 @@ class SearchTab(ttk.Frame):
         scroll.grid(row=0, column=0, sticky="nsw", padx=(0, 8))
         left = scroll.inner
 
-        known = ttk.LabelFrame(left, text="Parametri noti", padding=8)
+        known = ttk.LabelFrame(left, text=tr("search.known"), padding=8)
         known.pack(fill="x")
         self.w_var = tk.StringVar(value="16")
         self.poly_var = tk.StringVar()
         self.init_var = tk.StringVar()
         self.xor_var = tk.StringVar()
-        self.endian_var = tk.StringVar(value=ENDIAN[0][1])
+        self.endian_var = tk.StringVar(value=tr(ENDIAN_KEYS[""]))
         self.a_var = tk.StringVar(value="8")
         r = 0
-        ttk.Label(known, text="Larghezza (-w):").grid(row=r, column=0, sticky="w", pady=2)
+        ttk.Label(known, text=tr("search.width")).grid(row=r, column=0, sticky="w", pady=2)
         ttk.Spinbox(known, from_=1, to=1024, textvariable=self.w_var, width=8).grid(
             row=r, column=1, sticky="w", pady=2)
-        ttk.Label(known, text="bit, obbligatoria", style="Hint.TLabel").grid(
+        ttk.Label(known, text=tr("search.width_hint"), style="Hint.TLabel").grid(
             row=r, column=2, sticky="w", padx=(6, 0))
-        for label, var in (("Polinomio (-p):", self.poly_var), ("Init (-i):", self.init_var),
-                           ("XorOut (-x):", self.xor_var)):
+        for label, var in ((tr("search.poly"), self.poly_var), (tr("search.init"), self.init_var),
+                           (tr("search.xorout"), self.xor_var)):
             r += 1
             ttk.Label(known, text=label).grid(row=r, column=0, sticky="w", pady=2)
             e = ttk.Entry(known, textvariable=var, font=app.mono, width=18)
             e.grid(row=r, column=1, sticky="ew", pady=2)
             if var is self.poly_var:
                 self.poly_entry = e
-            ttk.Label(known, text="se noto", style="Hint.TLabel").grid(row=r, column=2, sticky="w",
+            ttk.Label(known, text=tr("search.if_known"), style="Hint.TLabel").grid(row=r, column=2, sticky="w",
                                                                        padx=(6, 0))
         r += 1
-        ttk.Label(known, text="Ordine dei bit:").grid(row=r, column=0, sticky="w", pady=2)
+        ttk.Label(known, text=tr("search.endian")).grid(row=r, column=0, sticky="w", pady=2)
         ttk.Combobox(known, textvariable=self.endian_var, state="readonly", width=26,
-                     values=[lab for _, lab in ENDIAN]).grid(row=r, column=1, columnspan=2,
+                     values=labels(ENDIAN_KEYS)).grid(row=r, column=1, columnspan=2,
                                                              sticky="w", pady=2)
         r += 1
-        ttk.Label(known, text="Bit per carattere (-a):").grid(row=r, column=0, sticky="w", pady=2)
+        ttk.Label(known, text=tr("io.bits_in")).grid(row=r, column=0, sticky="w", pady=2)
         ttk.Spinbox(known, from_=1, to=32, textvariable=self.a_var, width=8).grid(
             row=r, column=1, sticky="w", pady=2)
 
-        opts = ttk.LabelFrame(left, text="Opzioni di ricerca", padding=8)
+        opts = ttk.LabelFrame(left, text=tr("search.options"), padding=8)
         opts.pack(fill="x", pady=(8, 0))
         self.skip1_var = tk.BooleanVar(value=False)
         self.skipF_var = tk.BooleanVar(value=False)
@@ -1134,41 +1275,41 @@ class SearchTab(ttk.Frame):
         self.rstart_var = tk.StringVar()
         self.rend_var = tk.StringVar()
         self.workers_var = tk.StringVar(value=str(DEFAULT_WORKERS))
-        ttk.Checkbutton(opts, text="Non elencare le forme equivalenti (-1)",
+        ttk.Checkbutton(opts, text=tr("search.skip1"),
                         variable=self.skip1_var).pack(anchor="w")
-        ttk.Checkbutton(opts, text="Salta il controllo dei preset (-F)",
+        ttk.Checkbutton(opts, text=tr("search.skipF"),
                         variable=self.skipF_var).pack(anchor="w")
-        ttk.Checkbutton(opts, text="Salta la ricerca esaustiva (-G)",
+        ttk.Checkbutton(opts, text=tr("search.skipG"),
                         variable=self.skipG_var).pack(anchor="w")
-        ttk.Checkbutton(opts, text="Limita l'intervallo dei polinomi:", variable=self.range_var,
+        ttk.Checkbutton(opts, text=tr("search.range"), variable=self.range_var,
                         command=self._range_toggled).pack(anchor="w", pady=(6, 0))
         rf = ttk.Frame(opts)
         rf.pack(anchor="w", padx=(22, 0))
-        ttk.Label(rf, text="da").grid(row=0, column=0)
+        ttk.Label(rf, text=tr("search.range_from")).grid(row=0, column=0)
         self.rstart_entry = ttk.Entry(rf, textvariable=self.rstart_var, font=app.mono, width=12)
         self.rstart_entry.grid(row=0, column=1, padx=4)
-        ttk.Label(rf, text="a").grid(row=0, column=2)
+        ttk.Label(rf, text=tr("search.range_to")).grid(row=0, column=2)
         self.rend_entry = ttk.Entry(rf, textvariable=self.rend_var, font=app.mono, width=12)
         self.rend_entry.grid(row=0, column=3, padx=4)
-        ttk.Label(opts, text="«a» esclusa; vuoto o 0 = fino alla fine", style="Hint.TLabel").pack(
+        ttk.Label(opts, text=tr("search.range_hint"), style="Hint.TLabel").pack(
             anchor="w", padx=(22, 0))
         wf = ttk.Frame(opts)
         wf.pack(anchor="w", pady=(6, 0))
-        ttk.Label(wf, text="Processi in parallelo:").pack(side="left")
+        ttk.Label(wf, text=tr("search.workers")).pack(side="left")
         ttk.Spinbox(wf, from_=1, to=max(1, CPU_COUNT), textvariable=self.workers_var, width=5).pack(
             side="left", padx=6)
-        ttk.Label(wf, text="(CPU: {} core)".format(CPU_COUNT), style="Hint.TLabel").pack(side="left")
+        ttk.Label(wf, text=tr("search.cpu", count=CPU_COUNT), style="Hint.TLabel").pack(side="left")
 
         act = ttk.Frame(left)
         act.pack(fill="x", pady=(10, 0))
-        self.start_btn = ttk.Button(act, text="▶  Avvia ricerca  (F5)", style="Run.TButton",
+        self.start_btn = ttk.Button(act, text=tr("search.start"), style="Run.TButton",
                                     command=self.run)
         self.start_btn.pack(fill="x", ipady=3)
         row = ttk.Frame(act)
         row.pack(fill="x", pady=(6, 0))
-        self.stop_btn = ttk.Button(row, text="■  Ferma  (Esc)", command=self.stop)
+        self.stop_btn = ttk.Button(row, text=tr("search.stop"), command=self.stop)
         self.stop_btn.pack(side="left", fill="x", expand=True)
-        self.resume_btn = ttk.Button(row, text="↻  Riprendi", command=lambda: self.run(resume=True))
+        self.resume_btn = ttk.Button(row, text=tr("search.resume"), command=lambda: self.run(resume=True))
         self.resume_btn.pack(side="left", fill="x", expand=True, padx=(6, 0))
         self.stop_btn.state(["disabled"])
         self.resume_btn.state(["disabled"])
@@ -1176,21 +1317,18 @@ class SearchTab(ttk.Frame):
         self.progress.pack(fill="x", pady=(8, 0))
         self.progress_lbl = ttk.Label(act, text="", justify="left", wraplength=int(330 * app.scale))
         self.progress_lbl.pack(fill="x", pady=(4, 0))
-        ttk.Button(act, text="Carica un esempio", command=self.load_example).pack(anchor="w", pady=(10, 0))
+        ttk.Button(act, text=tr("search.example"), command=self.load_example).pack(anchor="w", pady=(10, 0))
 
         right = ttk.PanedWindow(self, orient="vertical")
         right.grid(row=0, column=1, sticky="nsew")
         self.input = MessageInput(
-            right, app, "Codeword (messaggio + CRC)",
-            extra_hint="Ogni riga = un messaggio seguito subito dal suo CRC, senza byte in mezzo. "
-                       "Servono almeno 4 dati (la larghezza conta come uno): meglio 4+ codeword. "
-                       "Per ricavare sia Init sia XorOut servono codeword di lunghezze diverse.")
+            right, app, tr("search.codewords"), extra_hint=tr("search.codewords_hint"))
         right.add(self.input, weight=1)
 
-        res = ttk.LabelFrame(right, text="Modelli trovati", padding=6)
+        res = ttk.LabelFrame(right, text=tr("search.found"), padding=6)
         right.add(res, weight=1)
         frame, self.tree = make_tree(res, [
-            ("name", "Nome", 130, "w"), ("width", "Bit", 40, "e"), ("poly", "Poly", 95, "w"),
+            ("name", tr("col.name"), 130, "w"), ("width", tr("col.width"), 40, "e"), ("poly", "Poly", 95, "w"),
             ("init", "Init", 95, "w"), ("refin", "RefIn", 50, "center"),
             ("refout", "RefOut", 55, "center"), ("xorout", "XorOut", 95, "w"),
             ("check", "Check", 95, "w"), ("residue", "Residue", 95, "w")])
@@ -1198,8 +1336,8 @@ class SearchTab(ttk.Frame):
         self.tree.bind("<Double-1>", lambda e: self.use_selected())
         btns = ttk.Frame(res)
         btns.pack(fill="x", pady=(4, 0))
-        ttk.Button(btns, text="Usa nel calcolatore", command=self.use_selected).pack(side="left")
-        ttk.Button(btns, text="Copia risultati", command=self.copy_results).pack(side="left", padx=(6, 0))
+        ttk.Button(btns, text=tr("common.use_in_calc"), command=self.use_selected).pack(side="left")
+        ttk.Button(btns, text=tr("search.copy_results"), command=self.copy_results).pack(side="left", padx=(6, 0))
 
         app.watch(self.w_var, self.poly_var, self.init_var, self.xor_var, self.endian_var,
                   self.a_var, self.skip1_var, self.skipF_var, self.skipG_var, self.range_var,
@@ -1218,10 +1356,10 @@ class SearchTab(ttk.Frame):
         self.w_var.set("16")
         for var in (self.poly_var, self.init_var, self.xor_var):
             var.set("")
-        self.endian_var.set(ENDIAN[0][1])
+        self.endian_var.set(tr(ENDIAN_KEYS[""]))
         self.a_var.set("8")
         self.input.set_text("31816b\n32c16a\n31326a0a\n313233343536373839 c8b4\n")
-        self.app.set_status("Esempio caricato: premi «Avvia ricerca».")
+        self.app.set_status(tr("search.example_loaded"))
 
     def workers(self):
         w = self.workers_var.get().strip()
@@ -1234,17 +1372,17 @@ class SearchTab(ttk.Frame):
         exe = self.app.exe()
         w = self.w_var.get().strip()
         if not w.isdigit() or int(w) < 1:
-            raise InputError("La larghezza (-w) è obbligatoria per la ricerca")
+            raise InputError(tr("search.err.width"))
         width = int(w)
         a = self.a_var.get().strip()
         if not a.isdigit() or not 1 <= int(a) <= 32:
-            raise InputError("Bit per carattere (-a) deve essere un numero tra 1 e 32")
+            raise InputError(tr("error.bits_range"))
         use_range = self.range_var.get()
-        poly, _ = opt_hex(self.poly_var.get(), "Polinomio")
-        init, _ = opt_hex(self.init_var.get(), "Init")
-        xorout, _ = opt_hex(self.xor_var.get(), "XorOut")
-        _, rstart = opt_hex(self.rstart_var.get(), "Inizio intervallo")
-        _, rend = opt_hex(self.rend_var.get(), "Fine intervallo")
+        poly, _ = opt_hex(self.poly_var.get(), tr("field.poly"))
+        init, _ = opt_hex(self.init_var.get(), tr("field.init"))
+        xorout, _ = opt_hex(self.xor_var.get(), tr("field.xorout"))
+        _, rstart = opt_hex(self.rstart_var.get(), tr("field.range_start"))
+        _, rend = opt_hex(self.rend_var.get(), tr("field.range_end"))
 
         base = [exe, "-w", w]
         known_poly = bool(poly) and not use_range
@@ -1260,16 +1398,16 @@ class SearchTab(ttk.Frame):
             base.append("-1")
         flags, args, _ = self.input.collect(for_run)
         if for_run and not args:
-            raise InputError("Inserisci almeno una codeword (messaggio + CRC).")
+            raise InputError(tr("search.err.no_codewords"))
         tail = flags + ["-s"] + positional(args)
-        endian = ENDIAN_CODE.get(self.endian_var.get(), "")
+        endian = code_of(ENDIAN_KEYS, self.endian_var.get())
         e_args = [endian] if endian else []
         skipF, skipG = self.skipF_var.get(), self.skipG_var.get()
 
         if known_poly:
             # con il polinomio noto la ricerca è immediata: un solo comando
             argv = base + e_args + (["-F"] if skipF else []) + tail
-            return {"batches": [{"label": "Ricerca con polinomio noto", "kind": "single",
+            return {"batches": [{"label": tr("search.step.known_poly"), "kind": "single",
                                  "jobs": [{"argv": argv, "i": 0}]}],
                     "display": [argv], "note": ""}
 
@@ -1278,7 +1416,7 @@ class SearchTab(ttk.Frame):
         batches, display, note = [], [], ""
         if not skipF:
             argv = base + e_args + ["-G"] + tail
-            batches.append({"label": "Controllo dei modelli preset", "kind": "preset",
+            batches.append({"label": tr("search.step.presets"), "kind": "preset",
                             "stop_on_result": True, "jobs": [{"argv": argv, "i": 0}]})
             display.append(argv)
         if not skipG:
@@ -1286,7 +1424,7 @@ class SearchTab(ttk.Frame):
             lo = rstart if use_range else 0
             hi = min(rend if (use_range and rend) else full, full)
             if lo >= hi:
-                raise InputError("Intervallo dei polinomi vuoto: «da» deve essere minore di «a».")
+                raise InputError(tr("search.err.empty_range"))
             ranges = chunk_ranges(lo, hi)
             jobs = []
             for e in ([endian] if endian else ["-b", "-l"]):
@@ -1294,14 +1432,12 @@ class SearchTab(ttk.Frame):
                 for c_lo, c_hi in ranges:
                     jobs.append({"argv": base + [e, "-F"] + range_args(c_lo, c_hi, width) + tail,
                                  "i": len(jobs), "endian": e, "lo": c_lo, "hi": c_hi})
-            batches.append({"label": "Ricerca esaustiva", "kind": "brute", "jobs": jobs,
+            batches.append({"label": tr("search.step.brute"), "kind": "brute", "jobs": jobs,
                             "base": base, "tail": tail, "width": width})
             if len(ranges) > 1:
-                note = ("la ricerca esaustiva viene divisa in {} blocchi di polinomi (-p … -q …), "
-                        "fino a {} processi alla volta").format(len(jobs), self.workers())
+                note = tr("search.note_chunks", chunks=len(jobs), workers=self.workers())
         if not batches:
-            raise InputError("Hai escluso sia il controllo dei preset (-F) sia la ricerca "
-                             "esaustiva (-G): non resta nulla da fare.")
+            raise InputError(tr("search.err.nothing"))
         return {"batches": batches, "display": display, "note": note}
 
     def preview(self):
@@ -1348,12 +1484,12 @@ class SearchTab(ttk.Frame):
         self._workers_now = min(self.workers(), len(jobs)) if b["kind"] == "brute" else 1
         label = "[{}/{}] {}".format(self.batch_idx + 1, len(self.batches), b["label"])
         if len(jobs) > 1:
-            label += " — {} blocchi, {} in parallelo".format(len(jobs), self._workers_now)
+            label += " — " + tr("search.log.blocks", chunks=len(jobs), workers=self._workers_now)
         self.app.log(label, "info")
         self.app.log("$ " + fmt_cmd(jobs[0]["argv"]), "cmd")
         if len(jobs) > 1:
             self.app.log("  …\n$ " + fmt_cmd(jobs[-1]["argv"]), "cmd")
-        self.app.set_status("Ricerca in corso: " + b["label"])
+        self.app.set_status(tr("search.running", label=b["label"]))
         self._batch_t0 = time.time()
         if len(jobs) > 1:
             self.progress.stop()
@@ -1368,18 +1504,19 @@ class SearchTab(ttk.Frame):
         b = self.batches[self.batch_idx]
         n, d = len(b["jobs"]), len(self._done)
         elapsed = time.time() - self._batch_t0
-        text = "Passo {}/{}: {}".format(self.batch_idx + 1, len(self.batches), b["label"])
+        text = tr("search.progress.step", index=self.batch_idx + 1, total=len(self.batches),
+                  label=b["label"])
         if n > 1:
             pct = 100.0 * d / n
             self.progress.configure(value=pct)
-            text += "\n{}/{} blocchi ({:.0f}%) · {} processi · trascorso {}".format(
-                d, n, pct, self._workers_now, fmt_time(elapsed))
+            text += "\n" + tr("search.progress.blocks", done=d, total=n, percent="{:.0f}".format(pct),
+                               workers=self._workers_now, elapsed=fmt_time(elapsed))
             if d:
-                text += " · restante ~{}".format(fmt_time(elapsed / d * (n - d)))
+                text += " · " + tr("search.progress.remaining", time=fmt_time(elapsed / d * (n - d)))
         else:
-            text += "\nin corso… trascorso " + fmt_time(elapsed)
+            text += "\n" + tr("search.progress.running", elapsed=fmt_time(elapsed))
         if self.found:
-            text += "\nModelli trovati finora: {}".format(len(self.found))
+            text += "\n" + tr("search.progress.found", count=len(self.found))
         self.progress_lbl.configure(text=text)
 
     def _tick(self):
@@ -1389,7 +1526,7 @@ class SearchTab(ttk.Frame):
 
     def stop(self):
         if self._active and self.runner.busy:
-            self.progress_lbl.configure(text="Arresto in corso…")
+            self.progress_lbl.configure(text=tr("search.stopping"))
             self.runner.stop()
 
     def on_job_done(self, job, rc, out, err):
@@ -1402,7 +1539,7 @@ class SearchTab(ttk.Frame):
         if rc is None or (rc != 0 and "no models found" not in err):
             if self._error is None:
                 real = [l for l in err_lines if not PROGRESS_RE.search(l)]
-                self._error = real[-1] if real else "reveng è terminato con codice {}".format(rc)
+                self._error = real[-1] if real else tr("error.exit_code", code=rc)
                 self.runner.stop()
             return
         for line in out.splitlines():
@@ -1422,9 +1559,9 @@ class SearchTab(ttk.Frame):
         self._found_in_batch += 1
         k = len(self.found) - 1
         self.tree.insert("", "end", iid=str(k), tags=("odd",) if k % 2 else (), values=(
-            d["name"] or "(sconosciuto)", d["width"], d["poly"], d["init"], d["refin"],
+            d["name"] or tr("search.unknown_name"), d["width"], d["poly"], d["init"], d["refin"],
             d["refout"], d["xorout"], d["check"], d["residue"]))
-        self.app.log("trovato: " + line.strip(), "ok")
+        self.app.log(tr("search.log.found", line=line.strip()), "ok")
 
     def on_batch_done(self, stopped):
         b = self.batches[self.batch_idx]
@@ -1469,28 +1606,27 @@ class SearchTab(ttk.Frame):
         n = len(self.found)
         if outcome == "error":
             self.progress.configure(value=0)
-            self.progress_lbl.configure(text="Errore: " + self._error)
+            self.progress_lbl.configure(text=tr("error.status", message=self._error))
             self.app.log(self._error, "err")
-            self.app.set_status("Errore: " + self._error)
+            self.app.set_status(tr("error.status", message=self._error))
             messagebox.showerror(APP_TITLE, self._error, parent=self)
             return
         if outcome == "stopped":
             self.resume_btn.state(["!disabled"])
-            self.app.log("Ricerca interrotta. Per riprendere da terminale:", "warn")
+            self.app.log(tr("search.interrupted_log"), "warn")
             for argv in self._resume_commands():
                 self.app.log("  " + fmt_cmd(argv), "cmd")
-            text = ("Interrotta: {} modelli trovati finora. «Riprendi» esegue solo i blocchi "
-                    "non completati.").format(n)
+            text = tr("search.interrupted", count=n)
             self.progress_lbl.configure(text=text)
             self.app.set_status(text)
             return
         self.progress.configure(value=100)
         if n:
-            text = "Trovati {} modelli.".format(n) if n > 1 else "Trovato 1 modello."
-            text += " Doppio clic su un risultato per usarlo nel calcolatore."
+            text = tr("search.found_many", count=n) if n > 1 else tr("search.found_one")
+            text += " " + tr("search.double_click")
         else:
-            text = "Nessun modello trovato con questi parametri."
-        text += " (tempo: {})".format(fmt_time(time.time() - self._run_t0))
+            text = tr("search.none_found")
+        text += " " + tr("search.elapsed", time=fmt_time(time.time() - self._run_t0))
         self.progress_lbl.configure(text=text)
         self.app.log(text, "ok" if n else "warn")
         self.app.set_status(text)
@@ -1501,13 +1637,13 @@ class SearchTab(ttk.Frame):
             if len(self.found) == 1:
                 sel = ("0",)
             else:
-                self.app.set_status("Seleziona un modello trovato.")
+                self.app.set_status(tr("search.select_model"))
                 return
         d = self.found[int(sel[0])]
         self.app.calc.model.load_model(d)
         self.app.calc.a_var.set(self.a_var.get())
         self.app.nb.select(self.app.calc)
-        self.app.set_status("Modello caricato nel calcolatore.")
+        self.app.set_status(tr("search.loaded_in_calc"))
 
     def copy_results(self):
         if self.found:
@@ -1515,13 +1651,15 @@ class SearchTab(ttk.Frame):
                               ("width", "poly", "init", "refin", "refout", "xorout", "check", "residue"))
                      + " name=" + ('"{}"'.format(d["name"]) if d["name"] else "(none)")
                      for d in self.found]
-            self.app.copy("\n".join(lines), "Risultati copiati negli appunti.")
+            self.app.copy("\n".join(lines), tr("search.results_copied"))
 
 
 # --------------------------------------------------------------- scheda Catalogo
 
 class CatalogTab(ttk.Frame):
-    COLUMNS = [("name", "Nome", 190, "w"), ("aliases", "Alias", 200, "w"), ("width", "Bit", 45, "e"),
+    # titoli che iniziano con "col." sono chiavi di traduzione
+    COLUMNS = [("name", "col.name", 190, "w"), ("aliases", "col.aliases", 200, "w"),
+               ("width", "col.width", 45, "e"),
                ("poly", "Poly", 140, "w"), ("init", "Init", 140, "w"), ("refin", "RefIn", 55, "center"),
                ("refout", "RefOut", 60, "center"), ("xorout", "XorOut", 140, "w"),
                ("check", "Check", 140, "w"), ("residue", "Residue", 140, "w")]
@@ -1530,30 +1668,31 @@ class CatalogTab(ttk.Frame):
         super().__init__(master, padding=8)
         self.app = app
         self.filter_var = tk.StringVar()
-        self.wfilter_var = tk.StringVar(value="tutte")
+        self.wfilter_var = tk.StringVar(value=tr("catalog.all"))
         self.sort_col, self.sort_rev = "width", False
 
         top = ttk.Frame(self)
         top.pack(fill="x")
-        ttk.Label(top, text="Cerca:").pack(side="left")
+        ttk.Label(top, text=tr("catalog.search")).pack(side="left")
         ent = ttk.Entry(top, textvariable=self.filter_var, width=30)
         ent.pack(side="left", padx=(6, 12))
-        ttk.Label(top, text="Larghezza:").pack(side="left")
+        ttk.Label(top, text=tr("catalog.width")).pack(side="left")
         self.width_cb = ttk.Combobox(top, textvariable=self.wfilter_var, state="readonly", width=8)
         self.width_cb.pack(side="left", padx=(6, 12))
         self.count_lbl = ttk.Label(top, style="Hint.TLabel")
         self.count_lbl.pack(side="left")
-        ttk.Button(top, text="Copia riga", command=self.copy_row).pack(side="right")
-        ttk.Button(top, text="Usa nel calcolatore", command=self.use_selected).pack(side="right", padx=(0, 6))
+        ttk.Button(top, text=tr("catalog.copy_row"), command=self.copy_row).pack(side="right")
+        ttk.Button(top, text=tr("common.use_in_calc"), command=self.use_selected).pack(side="right", padx=(0, 6))
 
-        frame, self.tree = make_tree(self, self.COLUMNS, height=20)
+        columns = [(cid, tr(title) if title.startswith("col.") else title, width, anchor)
+                   for cid, title, width, anchor in self.COLUMNS]
+        frame, self.tree = make_tree(self, columns, height=20)
         frame.pack(fill="both", expand=True, pady=(8, 0))
-        for cid, title, _, _ in self.COLUMNS:
+        for cid, title, _, _ in columns:
             self.tree.heading(cid, text=title, command=lambda c=cid: self._sort_by(c))
         self.tree.bind("<Double-1>", lambda e: self.use_selected())
         ttk.Label(self, style="Hint.TLabel",
-                  text="Catalogo dei modelli predefiniti di reveng (-D). Clic sulle intestazioni per "
-                       "ordinare, doppio clic su una riga per usarla nel calcolatore.").pack(
+                  text=tr("catalog.hint")).pack(
             fill="x", pady=(6, 0))
 
         self.filter_var.trace_add("write", lambda *a: self._fill())
@@ -1561,7 +1700,7 @@ class CatalogTab(ttk.Frame):
 
     def refresh(self):
         widths = sorted({p["_w"] for p in self.app.presets})
-        self.width_cb["values"] = ["tutte"] + [str(w) for w in widths]
+        self.width_cb["values"] = [tr("catalog.all")] + [str(w) for w in widths]
         self._fill()
 
     def _sort_by(self, col):
@@ -1591,7 +1730,7 @@ class CatalogTab(ttk.Frame):
         wf = self.wfilter_var.get()
         rows = []
         for p in self.app.presets:
-            if wf not in ("", "tutte") and str(p["_w"]) != wf:
+            if wf not in ("", tr("catalog.all")) and str(p["_w"]) != wf:
                 continue
             if f and not (f in p["name"].lower() or any(f in a.lower() for a in p["aliases"])
                           or f in p["poly"].lower()):
@@ -1603,7 +1742,7 @@ class CatalogTab(ttk.Frame):
             self.tree.insert("", "end", iid=p["name"], tags=("odd",) if k % 2 else (), values=(
                 p["name"], ", ".join(p["aliases"]), p["width"], p["poly"], p["init"], p["refin"],
                 p["refout"], p["xorout"], p["check"], p["residue"]))
-        self.count_lbl.configure(text="{} di {} modelli".format(len(rows), len(self.app.presets)))
+        self.count_lbl.configure(text=tr("catalog.count", shown=len(rows), total=len(self.app.presets)))
 
     def _selected(self):
         sel = self.tree.selection()
@@ -1612,18 +1751,18 @@ class CatalogTab(ttk.Frame):
     def use_selected(self):
         p = self._selected()
         if p is None:
-            self.app.set_status("Seleziona un modello nel catalogo.")
+            self.app.set_status(tr("catalog.select"))
             return
         self.app.calc.model.load_model(p)
         self.app.nb.select(self.app.calc)
-        self.app.set_status("Preset {} caricato nel calcolatore.".format(p["name"]))
+        self.app.set_status(tr("catalog.loaded", name=p["name"]))
 
     def copy_row(self):
         p = self._selected()
         if p is not None:
             line = ("width={width}  poly={poly}  init={init}  refin={refin}  refout={refout}  "
                     "xorout={xorout}  check={check}  residue={residue}  name=\"{name}\"").format(**p)
-            self.app.copy(line, "Parametri di {} copiati.".format(p["name"]))
+            self.app.copy(line, tr("catalog.copied", name=p["name"]))
 
     def preview(self):
         return [[self.app.exe(), "-D"]], ""
@@ -1637,6 +1776,8 @@ class CatalogTab(ttk.Frame):
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
+        if T.code is None:
+            T.load(pick_language(load_settings().get("lang")))
         self.title(APP_TITLE)
         self.q = queue.Queue()
         self.presets = []
@@ -1646,7 +1787,7 @@ class App(tk.Tk):
         self._preview_job = None
         self._exe_job = None
         self.exe_var = tk.StringVar(value=find_reveng())
-        self.status_var = tk.StringVar(value="Pronto.")
+        self.status_var = tk.StringVar(value=tr("status.ready"))
 
         icon = os.path.join(HERE, "reveng.ico")
         if IS_WIN and os.path.isfile(icon):
@@ -1701,11 +1842,19 @@ class App(tk.Tk):
 
         top = ttk.Frame(self, padding=(8, 8, 8, 0))
         top.pack(fill="x")
-        ttk.Label(top, text="Eseguibile reveng:").pack(side="left")
+        ttk.Label(top, text=tr("top.exe")).pack(side="left")
         ttk.Entry(top, textvariable=self.exe_var).pack(side="left", fill="x", expand=True, padx=6)
-        ttk.Button(top, text="Sfoglia…", command=self.browse_exe).pack(side="left")
+        ttk.Button(top, text=tr("top.browse"), command=self.browse_exe).pack(side="left")
         self.version_lbl = ttk.Label(top, style="Hint.TLabel")
         self.version_lbl.pack(side="left", padx=(10, 0))
+        self.languages = available_languages()
+        if self.languages:
+            self.lang_var = tk.StringVar(value=self.languages.get(T.code, T.code))
+            lang_cb = ttk.Combobox(top, textvariable=self.lang_var, state="readonly", width=12,
+                                   values=sorted(self.languages.values(), key=str.lower))
+            lang_cb.pack(side="right")
+            lang_cb.bind("<<ComboboxSelected>>", self._language_selected)
+            ttk.Label(top, text=tr("top.language")).pack(side="right", padx=(16, 4))
 
         paned = ttk.PanedWindow(self, orient="vertical")
         paned.pack(fill="both", expand=True, padx=8, pady=8)
@@ -1714,15 +1863,15 @@ class App(tk.Tk):
         self.calc = CalcTab(self.nb, self)
         self.search = SearchTab(self.nb, self)
         self.catalog = CatalogTab(self.nb, self)
-        self.nb.add(self.calc, text="  Calcola CRC  ")
-        self.nb.add(self.search, text="  Cerca algoritmo  ")
-        self.nb.add(self.catalog, text="  Catalogo modelli  ")
+        self.nb.add(self.calc, text="  " + tr("tab.calc") + "  ")
+        self.nb.add(self.search, text="  " + tr("tab.search") + "  ")
+        self.nb.add(self.catalog, text="  " + tr("tab.catalog") + "  ")
         self.nb.bind("<<NotebookTabChanged>>", lambda e: self.schedule_preview())
         paned.add(self.nb, weight=5)
 
         bottom = ttk.Frame(paned)
         paned.add(bottom, weight=1)
-        cmdf = ttk.LabelFrame(bottom, text="Comando equivalente", padding=4)
+        cmdf = ttk.LabelFrame(bottom, text=tr("bottom.command"), padding=4)
         cmdf.pack(fill="x")
         self.cmd_text = tk.Text(cmdf, height=3, wrap="word", font=self.mono, relief="flat",
                                 background="#f6f8fa", borderwidth=4)
@@ -1730,9 +1879,9 @@ class App(tk.Tk):
         self.cmd_text.tag_configure("warn", foreground="#b35900")
         self.cmd_text.tag_configure("note", foreground="#5f6b7a")
         self.cmd_text.configure(state="disabled")
-        ttk.Button(cmdf, text="Copia", command=self.copy_command).pack(side="left", padx=(6, 0), anchor="n")
+        ttk.Button(cmdf, text=tr("bottom.copy"), command=self.copy_command).pack(side="left", padx=(6, 0), anchor="n")
 
-        logf = ttk.LabelFrame(bottom, text="Log", padding=4)
+        logf = ttk.LabelFrame(bottom, text=tr("bottom.log"), padding=4)
         logf.pack(fill="both", expand=True, pady=(6, 0))
         self.log_text = tk.Text(logf, height=5, wrap="word", font=self.mono, relief="flat",
                                 borderwidth=4)
@@ -1740,7 +1889,7 @@ class App(tk.Tk):
         self.log_text.configure(yscrollcommand=ls.set, state="disabled")
         self.log_text.pack(side="left", fill="both", expand=True)
         ls.pack(side="left", fill="y")
-        ttk.Button(logf, text="Pulisci", command=self.clear_log).pack(side="left", padx=(6, 0), anchor="n")
+        ttk.Button(logf, text=tr("bottom.clear_log"), command=self.clear_log).pack(side="left", padx=(6, 0), anchor="n")
         for tag, color in (("cmd", "#0b5cad"), ("err", "#c62828"), ("warn", "#b35900"),
                            ("ok", "#1a7f37"), ("info", "#5f6b7a")):
             self.log_text.tag_configure(tag, foreground=color)
@@ -1757,7 +1906,7 @@ class App(tk.Tk):
                 try:
                     fn(*args)
                 except Exception:
-                    self.log("Errore interno:\n" + traceback.format_exc(), "err")
+                    self.log(tr("log.internal_error") + "\n" + traceback.format_exc(), "err")
         except queue.Empty:
             pass
         self.after(30, self._poll)
@@ -1778,8 +1927,7 @@ class App(tk.Tk):
     def check_exe(self):
         if os.path.isfile(self.exe()):
             return True
-        messagebox.showerror(APP_TITLE, "Eseguibile reveng non trovato.\n"
-                             "Indica il percorso di reveng.exe con «Sfoglia…».", parent=self)
+        messagebox.showerror(APP_TITLE, tr("error.exe_missing"), parent=self)
         return False
 
     def set_status(self, text):
@@ -1820,9 +1968,9 @@ class App(tk.Tk):
     def browse_exe(self):
         current = self.exe()
         path = filedialog.askopenfilename(
-            parent=self, title="Scegli l'eseguibile reveng",
+            parent=self, title=tr("top.browse_title"),
             initialdir=os.path.dirname(current) if current else HERE,
-            filetypes=[("reveng", "reveng.exe" if IS_WIN else "reveng"), ("Tutti i file", "*")])
+            filetypes=[("reveng", "reveng.exe" if IS_WIN else "reveng"), (tr("top.all_files"), "*")])
         if path:
             self.exe_var.set(os.path.normpath(path))
 
@@ -1836,8 +1984,8 @@ class App(tk.Tk):
         exe = self.exe()
         self.schedule_preview()
         if not os.path.isfile(exe):
-            self.version_lbl.configure(text="⚠ eseguibile non trovato", style="Warn.TLabel")
-            self.set_status("Indica il percorso di reveng con «Sfoglia…».")
+            self.version_lbl.configure(text="⚠ " + tr("top.exe_not_found"), style="Warn.TLabel")
+            self.set_status(tr("status.choose_exe"))
             self.set_presets([])
             return
         self.version_lbl.configure(text="…", style="Hint.TLabel")
@@ -1849,13 +1997,12 @@ class App(tk.Tk):
         if m:
             self.version_lbl.configure(text="CRC RevEng " + m.group(1), style="Hint.TLabel")
         else:
-            self.version_lbl.configure(text="⚠ non sembra reveng", style="Warn.TLabel")
+            self.version_lbl.configure(text="⚠ " + tr("top.not_reveng"), style="Warn.TLabel")
 
     def _got_presets(self, rc, out, err):
         models = [p for p in map(parse_model, out.splitlines()) if p]
         if not models:
-            self.log("Impossibile leggere i preset (reveng -D): " + (clean_err(err.strip()) or "nessun output"),
-                     "err")
+            self.log(tr("log.presets_failed", error=clean_err(err.strip()) or tr("log.no_output")), "err")
         self.set_presets(models)
 
     def set_presets(self, models):
@@ -1874,7 +2021,7 @@ class App(tk.Tk):
         self.calc.model.presets_changed()
         self.catalog.refresh()
         if models:
-            self.set_status("{} modelli preset caricati.".format(len(models)))
+            self.set_status(tr("status.presets_loaded", count=len(models)))
 
     def match_preset(self, norm):
         return self.preset_by_key.get(model_key(norm["width"], norm["poly"], norm["init"],
@@ -1904,8 +2051,8 @@ class App(tk.Tk):
         except InputError as e:
             text, tag = "⚠ " + str(e), ("warn",)
         except Exception:
-            text, tag = "⚠ errore interno (vedi log)", ("warn",)
-            self.log("Errore interno:\n" + traceback.format_exc(), "err")
+            text, tag = "⚠ " + tr("preview.internal_error"), ("warn",)
+            self.log(tr("log.internal_error") + "\n" + traceback.format_exc(), "err")
         self.cmd_text.configure(state="normal")
         self.cmd_text.delete("1.0", "end")
         self.cmd_text.insert("1.0", text, tag)
@@ -1921,17 +2068,68 @@ class App(tk.Tk):
             self.set_status(str(e))
             return
         text = "\n".join(fmt_cmd(argv, short=False) for argv in cmds)
-        self.copy(text, "Comando copiato (pronto per PowerShell)." if IS_WIN else "Comando copiato.")
+        self.copy(text, tr("status.copied_ps") if IS_WIN else tr("status.copied"))
+
+    # -- lingua
+    def _language_selected(self, _event=None):
+        name = self.lang_var.get()
+        code = next((c for c, n in self.languages.items() if n == name), None)
+        if code is None:
+            return
+        settings = load_settings()
+        if settings.get("lang") != code:
+            settings["lang"] = code
+            save_settings(settings)
+        if code == T.code:  # di nuovo la lingua in uso: basta aggiornare l'impostazione
+            return
+        new = Translator()
+        new.load(code)
+        if messagebox.askyesno(APP_TITLE, new.get("lang.restart_question"), parent=self):
+            self.restart()
+        else:
+            self.set_status(new.get("lang.restart_later"))
+
+    def restart(self):
+        """Riavvia la GUI (per applicare la nuova lingua)."""
+        args, skip = [], False
+        for a in sys.argv[1:]:
+            if skip:
+                skip = False
+            elif a == "--lang":
+                skip = True
+            elif not a.startswith("--lang="):
+                args.append(a)
+        try:
+            subprocess.Popen([sys.executable, os.path.abspath(__file__)] + args)
+        except OSError as e:
+            messagebox.showerror(APP_TITLE, str(e), parent=self)
+            return
+        self._on_close()
 
     def _on_close(self):
         for runner in (self.calc.runner, self.search.runner):
             runner.stop()
         if self._tempdir:
             shutil.rmtree(self._tempdir, ignore_errors=True)
+        for job in self.tk.splitlist(self.tk.call("after", "info")):
+            # ferma i timer in sospeso (solo il timer: i comandi li rimuove destroy)
+            self.tk.call("after", "cancel", job)
         self.destroy()
 
 
 def main():
+    lang = None
+    for i, a in enumerate(sys.argv[1:], 1):
+        if a == "--lang" and i + 1 < len(sys.argv):
+            lang = sys.argv[i + 1]
+        elif a.startswith("--lang="):
+            lang = a.split("=", 1)[1]
+    if not available_languages():
+        root = tk.Tk()
+        root.withdraw()
+        messagebox.showerror(APP_TITLE, LANG_MISSING.format(LANG_DIR, LANG_DIR))
+        root.destroy()
+    T.load(pick_language(lang or load_settings().get("lang")))
     if IS_WIN:
         try:  # testo nitido sugli schermi ad alta risoluzione
             import ctypes
