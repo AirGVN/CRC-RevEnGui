@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+
+# prodotti della compilazione di reveng
+*.o
+/reveng
+/reveng.exe
+/bmptst
+/bmptst.exe
+/pretst
+/pretst.exe
