@@ -1,148 +1,209 @@
 # CRC RevEnGui
 
-Interfaccia grafica per **[CRC RevEng](https://reveng.sourceforge.io/)** di Gregory Cook,
-il calcolatore CRC a precisione arbitraria che sa anche **ricavare l'algoritmo CRC** (larghezza,
-polinomio, Init, RefIn/RefOut, XorOut) partendo da alcuni messaggi di esempio con il loro CRC.
+**English** · [Italiano](README.it.md)
 
-La GUI è un file Python (`reveng_gui.pyw`, con i testi nella cartella `lang/`) senza dipendenze
-esterne. Non reimplementa
-alcun calcolo: costruisce la riga di comando, esegue `reveng` e ne interpreta l'output. Per ogni
-operazione mostra il **comando equivalente**, pronto da copiare e usare nel terminale.
+A graphical interface for **[CRC RevEng](https://reveng.sourceforge.io/)** by Gregory Cook, the
+arbitrary-precision CRC calculator that can also **reverse-engineer a CRC algorithm** (width,
+polynomial, Init, RefIn/RefOut, XorOut) from a few sample messages and their CRCs.
 
-Il repository contiene anche il pacchetto originale di CRC RevEng 3.0.6 (sorgenti C e binari
-precompilati), così la GUI funziona subito dopo il download.
+The GUI is a single Python file (`reveng_gui.pyw`, with its texts in the `lang/` folder) and has no
+external dependencies. It does not reimplement any calculation: it builds the command line, runs
+`reveng` and reads its output. For every operation it shows the **equivalent command**, ready to
+copy and use in a terminal.
 
-![Calcolo di un CRC](docs/screenshots/calcola.png)
+The repository also contains the original CRC RevEng 3.0.6 package (C sources and precompiled
+binaries), so the GUI works straight after download.
 
-## Funzionalità
+![Calculating a CRC](docs/screenshots/calculate-en.png)
 
-**Calcola CRC**
-- Scelta del modello tra i 113 preset del catalogo, cercabili per nome o alias
-  (es. `modbus`, `pkzip`, `crc-ccitt`), oppure parametri personalizzati.
-- Polinomio inseribile in notazione normale (`-p`), inversa/LSB-first (`-P`) o Koopman (`-k`),
-  con conversione automatica e le tre forme sempre visibili.
-- Riconoscimento automatico del preset corrispondente ai parametri inseriti, con `check` e
-  `residue` del modello calcolati in tempo reale.
-- Messaggi in esadecimale (spazi, `:`, `,`, `0x` ignorati, `#` per i commenti), come testo
-  (UTF-8) o da file binari.
-- Calcolo del CRC (`-c`), del CRC inverso (`-v`) e riformattazione dell'input (`-e`), con tutte
-  le opzioni di I/O (`-a`, `-A`, `-r`/`-t`, `-X`, `-S`, `-y`, `-M`, `-V`).
-- Colonna **Valore numerico**: il CRC come intero (lo stesso valore restituito, per esempio, da
-  `zlib.crc32`), utile perché reveng stampa i byte nell'ordine in cui compaiono nel messaggio.
+## Features
 
-**Cerca algoritmo**
-- Ricerca del modello a partire da codeword (messaggio + CRC), con parametri noti facoltativi.
-- Controllo rapido dei preset, poi ricerca esaustiva per big-endian e little-endian.
-- Le ricerche lunghe (da 26 bit in su) sono divise in blocchi di polinomi eseguiti **in parallelo
-  su più core**, con barra di avanzamento, tempo stimato, **arresto e ripresa** dal punto esatto.
-- Doppio clic su un risultato per caricarlo nel calcolatore.
+**Calculate CRC**
+- Pick one of the 113 presets of the catalogue, searchable by name or alias (e.g. `modbus`,
+  `pkzip`, `crc-ccitt`), or enter your own parameters.
+- Enter the polynomial in normal (`-p`), reversed/LSB-first (`-P`) or Koopman (`-k`) notation,
+  with automatic conversion and all three forms always shown.
+- The preset matching the parameters you entered is recognised automatically, and the model's
+  `check` and `residue` are computed as you type.
+- Messages in hexadecimal (spaces, `:`, `,`, `0x` ignored, `#` for comments), as text (UTF-8)
+  or from binary files.
+- CRC calculation (`-c`), reverse CRC (`-v`) and input reformatting (`-e`), with every I/O option
+  (`-a`, `-A`, `-r`/`-t`, `-X`, `-S`, `-y`, `-M`, `-V`).
+- **Numeric value** column: the CRC as an integer (the same value returned, for example, by
+  `zlib.crc32`). This helps because reveng prints the bytes in the order they appear in the
+  message.
 
-**Catalogo modelli**
-- Tutti i preset di reveng con alias, filtrabili e ordinabili.
+**Find algorithm**
+- Finds the model from codewords (message + CRC), with optional known parameters.
+- A quick check against the presets first, then a brute-force search for big-endian and
+  little-endian.
+- Long searches (26 bits and up) are split into polynomial blocks run **in parallel on several
+  cores**, with a progress bar, estimated time, and **stop and resume** from the exact point.
+- Double-click a result to load it into the calculator.
 
-**Più lingue**
-- Interfaccia in italiano e inglese, scelta dal menu «Lingua» o in automatico dalla lingua del
-  sistema. I testi sono in file esterni (`lang/*.json`): chiunque può aggiungere una traduzione.
+**Model catalogue**
+- Every reveng preset with its aliases, filterable and sortable.
 
-![Ricerca esaustiva a 32 bit in corso](docs/screenshots/cerca.png)
+**Multiple languages**
+- English and Italian interface, chosen from the **Language** menu or automatically from the
+  system language. The texts live in external files (`lang/*.json`), so anyone can add a
+  translation: see [How to contribute a translation](#how-to-contribute-a-translation).
 
-## Requisiti
+![Brute-force 32-bit search in progress](docs/screenshots/search-en.png)
 
-- **Python 3.8 o successivo con Tkinter.** L'installer di [python.org](https://www.python.org/)
-  include Tkinter; su Linux può servire il pacchetto `python3-tk`.
-- L'eseguibile `reveng`:
-  - **Windows**: già incluso in `bin/win32/reveng.exe`, viene trovato automaticamente;
-  - **Linux**: compilarlo con `make` nella cartella del repository (la GUI cerca prima `./reveng`,
-    poi i binari in `bin/`, poi il `PATH`).
+## Requirements
 
-Il percorso dell'eseguibile si può cambiare in qualsiasi momento con «Sfoglia…».
+- **Python 3.8 or later with Tkinter.** The [python.org](https://www.python.org/) installer
+  includes Tkinter; on Linux you may need the `python3-tk` package.
+- The `reveng` executable:
+  - **Windows**: already included as `bin/win32/reveng.exe` and found automatically;
+  - **Linux**: build it with `make` in the repository folder (the GUI looks for `./reveng` first,
+    then for the binaries in `bin/`, then on the `PATH`).
 
-## Avvio
+You can change the path of the executable at any time with “Browse…”.
 
-Su Windows: doppio clic su **`Avvia RevEng GUI.cmd`** (avvia la GUI senza finestra di console).
+## Running
 
-Da terminale, su qualunque sistema:
+On Windows: double-click **`Avvia RevEng GUI.cmd`** (Italian for “Start RevEng GUI”); it starts
+the GUI without a console window.
+
+From a terminal, on any system:
 
 ```
 python reveng_gui.pyw
 ```
 
-Tasti rapidi: **F5** esegue l'operazione della scheda corrente, **Esc** ferma la ricerca.
+Shortcuts: **F5** runs the operation of the current tab, **Esc** stops the search.
 
-Per avviarla in una lingua precisa: `python reveng_gui.pyw --lang en`.
+To start in a specific language: `python reveng_gui.pyw --lang it`.
 
-## Lingue e traduzioni
+## Finding an unknown CRC
 
-Tutti i testi dell'interfaccia sono nei file della cartella [`lang/`](lang/), uno per lingua
-(`it.json`, `en.json`, …). La lingua si sceglie dal menu **Lingua** in alto a destra (la scelta
-viene ricordata); al primo avvio viene usata quella del sistema, se disponibile, altrimenti
-l'inglese.
+1. Collect at least 4 messages with their CRC. Each line of the list is a **codeword**: the
+   message immediately followed by its CRC, with no extra bytes in between (for example no
+   terminators that are not part of the calculation).
+2. Set the CRC **width** in bits (required) and, if the protocol does not use 8-bit bytes, the
+   **bits per character**.
+3. Press **Start search**: reveng tries the known models first, then moves on to the
+   brute-force search.
 
-**Vuoi aggiungere una lingua?** Copia `lang/en.json` in `lang/<codice>.json` (es. `fr.json`),
-traduci i valori lasciando invariate le chiavi e i segnaposto come `{count}`, controlla il file
-con `python tools/check_translations.py <codice>` e apri una pull request. Le istruzioni
-complete, anche in inglese, sono in [`lang/README.md`](lang/README.md). Le traduzioni parziali
-vanno bene: i testi mancanti vengono mostrati in inglese.
+Tips from the reveng documentation:
+- To find both Init and XorOut you need codewords of **different lengths**; if all codewords have
+  the same length, reveng fixes XorOut = 0 and calculates Init.
+- The search is much faster if two messages differ **only in their last bytes**.
+- More samples mean fewer false positives: a result says that all the codewords fit that model,
+  not that it is certainly the one that was used.
 
-## Come trovare un CRC sconosciuto
+The “Load an example” button inserts four CRC-16/USB codewords so you can try it right away.
 
-1. Raccogli almeno 4 messaggi con il relativo CRC. Ogni riga dell'elenco è un **codeword**: il
-   messaggio seguito subito dal CRC, senza byte estranei in mezzo (per esempio niente terminatori
-   che non partecipano al calcolo).
-2. Imposta la **larghezza** del CRC in bit (obbligatoria) e, se il protocollo non usa byte da
-   8 bit, i **bit per carattere**.
-3. Premi **Avvia ricerca**: reveng prova prima i modelli noti, poi passa alla ricerca esaustiva.
+## How the block search works
 
-Suggerimenti tratti dalla documentazione di reveng:
-- Per ricavare sia Init sia XorOut servono codeword di **lunghezze diverse**; con codeword tutti
-  della stessa lunghezza reveng fissa XorOut = 0 e calcola Init.
-- La ricerca è molto più veloce se due messaggi differiscono **solo negli ultimi byte**.
-- Più campioni riducono i falsi positivi: un risultato dice che tutti i codeword sono compatibili
-  con quel modello, non che sia sicuramente quello usato.
+`reveng.exe` buffers its output when it is not writing to a console: when another program starts
+it, progress messages and results only arrive when the process ends. That is why the GUI follows
+the method described in the CRC RevEng README ("Polynomial range searching") and splits the
+polynomial space into `-p … -q …` ranges (up to 256 per bit order), run by several processes at
+the same time. Each completed block updates the progress and shows its results immediately; if
+you stop the search only the blocks in progress are lost, and “Resume” runs just the missing
+ones. The log also shows the equivalent commands to resume from a terminal.
 
-Il pulsante «Carica un esempio» inserisce quattro codeword CRC-16/USB per provare subito.
+The results are identical to a single run of `reveng`. The number of parallel processes is set in
+the search tab (default: number of cores minus one).
 
-## Come funziona la ricerca a blocchi
+## Languages
 
-`reveng.exe` bufferizza il proprio output quando non scrive su una console: lanciato da un'altra
-applicazione, i messaggi di avanzamento e i risultati arrivano solo alla fine del processo. Per
-questo la GUI segue il metodo descritto nel README di CRC RevEng ("Polynomial range searching") e
-divide lo spazio dei polinomi in intervalli `-p … -q …` (fino a 256 per ordine dei bit), eseguiti
-da più processi contemporaneamente. Ogni blocco completato aggiorna l'avanzamento e mostra subito
-i risultati; fermando la ricerca si perdono solo i blocchi in corso, e «Riprendi» esegue soltanto
-quelli mancanti. Nel log compaiono anche i comandi equivalenti per riprendere da terminale.
+| File | Language | Status |
+| --- | --- | --- |
+| [`lang/en.json`](lang/en.json) | English | reference, always complete |
+| [`lang/it.json`](lang/it.json) | Italiano | complete |
 
-I risultati sono identici a quelli di un'unica esecuzione di `reveng`; il numero di processi in
-parallelo si imposta nella scheda di ricerca (predefinito: numero di core meno uno).
+The language is chosen in this order:
+1. `--lang <code>` on the command line;
+2. the language picked in the **Language** menu (remembered between sessions);
+3. the system language, if a file for it exists;
+4. English.
 
-## Contenuto del repository
+## How to contribute a translation
 
-| Percorso | Contenuto |
+Translations are very welcome, including partial ones: any text that is not translated yet is
+shown in English. You do not need to know Python.
+
+**Add a new language**
+
+1. Fork this repository (or simply download it).
+2. Copy [`lang/en.json`](lang/en.json) to `lang/<code>.json`, where `<code>` is the
+   [ISO 639-1](https://en.wikipedia.org/wiki/List_of_ISO_639-1_codes) language code, optionally
+   followed by a region: `fr.json`, `de.json`, `es.json`, `pt_BR.json`.
+3. Fill in the `_meta` block at the top of the file:
+   ```json
+   "_meta": {
+     "name": "Français",
+     "english_name": "French",
+     "translators": ["Your name or GitHub username"]
+   }
+   ```
+   `name` is the label shown in the Language menu, written in the language itself.
+4. Translate the **values** (the text on the right). Do **not** change the keys (the text on the
+   left).
+5. Check the file and try it:
+   ```
+   python tools/check_translations.py fr
+   python reveng_gui.pyw --lang fr
+   ```
+6. Open a pull request with the new file. If you are not familiar with git, you can also open an
+   [issue](https://github.com/AirGVN/CRC-RevEnGui/issues) and attach the file.
+
+**Improve an existing translation**
+
+Edit the file in `lang/`, run `python tools/check_translations.py <code>` and open a pull
+request. Add your name to `translators` in `_meta`.
+
+**Rules to keep in mind**
+
+- Keep the **placeholders** in braces, such as `{count}` or `{name}`, exactly as they are; you can
+  move them within the sentence. If they do not match, the program falls back to English for
+  that text and the checker reports an error.
+- `\n` is a line break: keep it where the layout needs one.
+- Leave the reveng **command-line options** unchanged, such as `(-a)`, `(-p)` or `-M`: they are
+  real options that users may type in a terminal.
+- Leave the Williams model terms (`Init`, `XorOut`, `RefIn`, `RefOut`, `poly`, `check`,
+  `residue`) unchanged unless your language has an established translation.
+- Keep the symbols at the start of buttons (`▶`, `■`, `↻`) and the `(F5)` / `(Esc)` shortcuts.
+- The messages printed by reveng itself (in English) and the commands in the *Equivalent
+  command* box are not translated on purpose.
+
+The checker reports **errors** (invalid JSON, wrong placeholders) and **warnings** (missing or
+unknown keys); `--strict` turns missing keys into errors. The full guide for translators and
+developers is in [`lang/README.md`](lang/README.md).
+
+## Repository contents
+
+| Path | Contents |
 | --- | --- |
-| `reveng_gui.pyw` | la GUI |
-| `Avvia RevEng GUI.cmd` | avvio rapido su Windows |
-| `lang/` | file di lingua dell'interfaccia e guida per i traduttori |
-| `tools/check_translations.py` | controllo dei file di lingua |
-| `docs/screenshots/` | immagini di questo README |
-| `README`, `CHANGES`, `*.c`, `*.h`, `Makefile`, `Mk.*`, `contrib/` | CRC RevEng 3.0.6, sorgenti originali |
-| `bin/` | binari precompilati di CRC RevEng 3.0.6 (Windows, Linux i386, Raspbian, RISC OS, ARM Tube OS) |
-| `COPYING`, `LICENSE` | testo della GNU GPL v3 |
+| `reveng_gui.pyw` | the GUI |
+| `Avvia RevEng GUI.cmd` | quick start on Windows |
+| `lang/` | interface language files and translator guide |
+| `tools/check_translations.py` | language file checker |
+| `docs/screenshots/` | images used in the READMEs |
+| `README.md`, `README.it.md` | this file, in English and Italian |
+| `README`, `CHANGES`, `*.c`, `*.h`, `Makefile`, `Mk.*`, `contrib/` | CRC RevEng 3.0.6, original sources |
+| `bin/` | CRC RevEng 3.0.6 precompiled binaries (Windows, Linux i386, Raspbian, RISC OS, ARM Tube OS) |
+| `COPYING`, `LICENSE` | text of the GNU GPL v3 |
 
-I file di CRC RevEng sono inclusi senza modifiche. Per la documentazione completa delle opzioni
-vedi il file [`README`](README) originale.
+The CRC RevEng files are included unchanged. For the full documentation of every option, see the
+original [`README`](README).
 
-## Licenza
+## License
 
-CRC RevEnGui è software libero distribuito con la stessa licenza di CRC RevEng: la
-**GNU General Public License, versione 3 o (a tua scelta) qualsiasi versione successiva**.
-Il testo completo è in [`LICENSE`](LICENSE).
+CRC RevEnGui is free software released under the same license as CRC RevEng: the
+**GNU General Public License, version 3 or (at your option) any later version**. The full text is
+in [`LICENSE`](LICENSE).
 
-CRC RevEng è Copyright (C) 2010–2024 Gregory Cook ed è distribuito anch'esso sotto GPLv3
-(vedi [`COPYING`](COPYING) e il [`README`](README) originale). La copia della RISC OS Shared C
-Library presente in `bin/riscos/` e `bin/armtubeos/` è distribuita dall'autore di CRC RevEng su
-licenza di Castle Technology Limited, come spiegato nel README originale.
+CRC RevEng is Copyright (C) 2010–2024 Gregory Cook and is also released under the GPLv3 (see
+[`COPYING`](COPYING) and the original [`README`](README)). The copy of the RISC OS Shared C
+Library in `bin/riscos/` and `bin/armtubeos/` is distributed by the author of CRC RevEng under
+licence from Castle Technology Limited, as explained in the original README.
 
-## Crediti
+## Credits
 
-- **CRC RevEng** e il *Catalogue of parametrised CRC algorithms*: Gregory Cook —
+- **CRC RevEng** and the *Catalogue of parametrised CRC algorithms*: Gregory Cook —
   <https://reveng.sourceforge.io/>
